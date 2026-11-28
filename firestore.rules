@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Solo il campionato con questo codice segreto è leggibile e scrivibile.
+    // Il codice NON va messo nel repository: questo file serve solo da promemoria,
+    // le regole vere si incollano nella console di Firebase (Firestore > Regole).
+    match /campionati/{champ}/{document=**} {
+      allow read, write: if champ == "INCOLLA-QUI-IL-CODICE";
+    }
+  }
+}

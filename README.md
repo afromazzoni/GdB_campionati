@@ -1,0 +1,6 @@
+# GdB campionati
+
+App per gestire il campionato di **Heat: Pedal to the Metal**: classifica, gare, calendario delle serate con conferma di presenza e riserve, scarti, meteo, upgrade del garage e grafico dell'andamento.
+
+- Sito statico su GitHub Pages (`index.html`), dati su Firebase Firestore.
+- Il codice del campionato non è nel repository: arriva dal link condiviso (`#k=...`) e le regole di Firestore (`firestore.rules`, da incollare nella console con il codice vero) accettano solo quello.
