@@ -176,6 +176,25 @@ input[type="text"], input[type="date"], input[type="number"] { font: 500 16px va
 .tip-r { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
 .swatches { flex-wrap: wrap; }
 
+.dlink { background: none; border: 0; padding: 0; margin: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.dlink:hover .driver { text-decoration: underline; text-underline-offset: 3px; }
+.pilot-head { border-left: 8px solid var(--car); padding: 2px 0 2px 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; min-width: 0; }
+.tile b { font-family: var(--font-display); font-weight: 800; font-size: 30px; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.tile span { font-family: var(--font-data); font-weight: 600; text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: var(--muted); }
+.tile small { font-size: 13px; color: var(--muted); }
+.bars { display: grid; grid-template-columns: 34px 1fr 28px; gap: 6px 10px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+.bl { font-family: var(--font-display); font-weight: 800; font-size: 17px; text-align: center; }
+.bt { height: 14px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.bf { display: block; height: 100%; background: var(--muted); border-radius: 3px; }
+.bf.b1 { background: var(--gold); } .bf.b2 { background: var(--silver); } .bf.b3 { background: var(--bronze); }
+.bc { font-weight: 600; text-align: right; }
+.tl { display: flex; flex-direction: column; gap: 6px; }
+.tl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.tl-g { font-family: var(--font-data); font-weight: 700; color: var(--accent); letter-spacing: .06em; }
+.tl-t { font-weight: 600; flex: 1 1 auto; }
+.upg-tag.lost { background: var(--surface-2); color: var(--muted); text-decoration: line-through; }
 .empty { background: var(--surface); border: 1px dashed var(--line); border-radius: var(--r); padding: 28px 20px; text-align: center; display: flex; flex-direction: column; gap: 10px; align-items: center; }
 .empty b { font-family: var(--font-display); font-size: 24px; text-transform: uppercase; font-weight: 800; }
 
@@ -260,7 +279,7 @@ function makeDb() {
     loaded: { p: false, r: false, c: false, e: false, v: false },
     slow: false, noDb: false, canWrite: true, canAdmin: false,
     draft: null, editing: null, armed: null, pending: false,
-    evDraft: null, evEditing: null, me: ""
+    evDraft: null, evEditing: null, me: "", pilot: null
   };
   try { const t = localStorage.getItem("heat-tab"); if (t) S.tab = t; S.me = localStorage.getItem("heat-me") || ""; } catch (e) {}
 
@@ -338,6 +357,7 @@ function makeDb() {
   const carDot = (p) => `<span class="car" style="background:${safeColor(p && p.color)}"></span>`;
   const driver = (p) => `<span class="driver">${carDot(p)}${esc(p ? p.name : "Pilota rimosso")}</span>`;
   const posClass = (pos) => pos <= 3 ? "p" + pos : "";
+  const driverLink = (p) => p ? `<button class="dlink" data-pilot="${esc(p.id)}" title="Scheda di ${esc(p.name)}">${driver(p)}</button>` : driver(p);
 
   /* ---------- views ---------- */
   function viewClassifica() {
@@ -352,11 +372,11 @@ function makeDb() {
     h += `<div class="table-wrap"><table><thead><tr><th>Pos</th><th class="l">Pilota</th><th>Punti</th>${showD ? "<th>Lordi</th><th>Scartati</th>" : ""}<th>Distacco</th><th>Vittorie</th><th>Podi</th><th>Gare</th><th>Media arrivo</th></tr></thead><tbody>`;
     st.forEach((r, i) => {
       const gap = i === 0 ? "—" : (leader.pts - r.pts === 0 ? "pari" : "−" + (leader.pts - r.pts));
-      h += `<tr><td class="pos ${posClass(i + 1)}">${i + 1}</td><td class="l">${driver(r.p)}</td><td class="pts">${r.pts}</td>${showD ? `<td>${r.gross}</td><td class="gap">${r.droppedRaces.size ? "−" + r.droppedPts : "—"}</td>` : ""}<td class="gap">${gap}</td><td>${r.wins}</td><td>${r.podi}</td><td>${r.races}</td><td>${r.races ? (r.sumPos / r.races).toFixed(1).replace(".", ",") : "—"}</td></tr>`;
+      h += `<tr><td class="pos ${posClass(i + 1)}">${i + 1}</td><td class="l">${driverLink(r.p)}</td><td class="pts">${r.pts}</td>${showD ? `<td>${r.gross}</td><td class="gap">${r.droppedRaces.size ? "−" + r.droppedPts : "—"}</td>` : ""}<td class="gap">${gap}</td><td>${r.wins}</td><td>${r.podi}</td><td>${r.races}</td><td>${r.races ? (r.sumPos / r.races).toFixed(1).replace(".", ",") : "—"}</td></tr>`;
     });
     h += `</tbody></table></div><p class="note">A parità di punti conta chi ha più vittorie, poi più secondi posti e così via.</p>`;
     if (races.length) {
-      h += `<h3>Andamento dei punti</h3><div class="chart-card"><div class="legend">${st.map((r) => driver(r.p)).join("")}</div><div id="chart" class="chart"></div></div>`;
+      h += `<h3>Andamento dei punti</h3><div class="chart-card"><div class="legend">${st.map((r) => driverLink(r.p)).join("")}</div><div id="chart" class="chart"></div></div>`;
       h += `<p class="note">Punti accumulati gara dopo gara${showD ? ", con gli scarti applicati a ogni passo" : ""}. Passa il dito o il mouse sul grafico per i valori.</p>`;
     }
 
@@ -365,7 +385,7 @@ function makeDb() {
       races.forEach((r, i) => { h += `<th title="${esc(r.track)}${r.weather ? " · " + esc(r.weather) : ""} · ${esc(fmtDate(r.date))}">G${i + 1}<br><span style="font-weight:500;letter-spacing:0">${esc((r.track || "").slice(0, 3))}</span></th>`; });
       h += `<th>Tot</th></tr></thead><tbody>`;
       st.forEach((row) => {
-        h += `<tr><td class="l">${driver(row.p)}</td>`;
+        h += `<tr><td class="l">${driverLink(row.p)}</td>`;
         races.forEach((r) => {
           const pos = (r.order || []).indexOf(row.p.id) + 1;
           const dr = row.droppedRaces.has(r.id) ? ` drop" title="Scartato` : "";
@@ -386,7 +406,7 @@ function makeDb() {
     races.map((r, i) => ({ r, n: i + 1 })).reverse().forEach(({ r, n }) => {
       h += `<article class="race"><div class="race-head"><div class="race-title"><small>Gara ${n}</small>${esc(r.track || "Circuito")}${r.weather ? `<span class="wx">${esc(r.weather)}</span>` : ""}</div><div class="race-meta">${esc(fmtDate(r.date))} · ${(r.order || []).length} piloti</div></div><div class="result">`;
       (r.order || []).forEach((id, i) => {
-        h += `<span class="rp ${posClass(i + 1)}">${i + 1}</span>${driver(pById(id))}<span class="rpts">+${ptsFor(i + 1)} pt</span>`;
+        h += `<span class="rp ${posClass(i + 1)}">${i + 1}</span>${driverLink(pById(id))}<span class="rpts">+${ptsFor(i + 1)} pt</span>`;
         const up = splitUpg((r.upgrades || {})[id]);
         if (up.length) h += `<span class="upg">${up.map((u) => `<span class="upg-tag">${esc(u)}</span>`).join("")}</span>`;
       });
@@ -469,13 +489,114 @@ function makeDb() {
       h += `<div class="player">${S.canWrite
         ? `<input type="text" data-rename="${esc(p.id)}" value="${esc(p.name)}" maxlength="40" aria-label="Nome pilota">
            <div class="swatches">${CARS.map((c) => `<button class="sw" title="${c.n}" aria-label="Auto ${c.n}" aria-pressed="${p.color === c.c}" style="background:${c.c}" data-color="${c.c}" data-pid="${esc(p.id)}"></button>`).join("")}</div>`
-        : driver(p)}
-        <span class="count">${n} ${n === 1 ? "gara" : "gare"}</span>
+        : driverLink(p)}
+        <span class="count">${n} ${n === 1 ? "gara" : "gare"}</span>${S.canWrite ? `<button class="btn sm" data-pilot="${esc(p.id)}">Scheda</button>` : ""}
         ${(() => { const g = splitUpg(lastGarage(p.id)); return g.length ? `<span class="upg" style="flex-basis:100%;margin:0"><span class="note" style="margin-right:4px">Garage:</span>${g.map((u) => `<span class="upg-tag">${esc(u)}</span>`).join("")}</span>` : ""; })()}
         ${S.canWrite ? (n ? `<span class="note" title="Elimina prima le sue gare">—</span>` : `<button class="btn sm danger ${armed ? "armed" : ""}" data-delplayer="${esc(p.id)}">${armed ? "Conferma" : "Rimuovi"}</button>`) : ""}
       </div>`;
     });
     return h + `</div></div>`;
+  }
+
+  /* ---------- scheda pilota ---------- */
+  const fmt1 = (v) => v.toFixed(1).replace(".", ",");
+  const tags = (list, cls) => list.map((u) => `<span class="upg-tag${cls ? " " + cls : ""}">${esc(u)}</span>`).join("");
+  function groupStats(mine, key) {
+    const m = new Map();
+    mine.forEach((x) => {
+      const k = (x.r[key] || "").trim(); if (!k) return;
+      const g = m.get(k) || { k, n: 0, sum: 0, best: 99, pts: 0, wins: 0 };
+      g.n++; g.sum += x.pos; g.best = Math.min(g.best, x.pos); g.pts += ptsFor(x.pos); if (x.pos === 1) g.wins++;
+      m.set(k, g);
+    });
+    return [...m.values()].sort((a, b) => a.sum / a.n - b.sum / b.n || b.n - a.n);
+  }
+  function groupTable(title, first, list) {
+    if (!list.length) return "";
+    return `<h3>${title}</h3><div class="table-wrap"><table><thead><tr><th class="l">${first}</th><th>Gare</th><th>Media</th><th>Migliore</th><th>Vittorie</th><th>Punti</th></tr></thead><tbody>${list.map((g) => `<tr><td class="l">${esc(g.k)}</td><td>${g.n}</td><td>${fmt1(g.sum / g.n)}°</td><td><span class="cell ${g.best <= 3 ? "c" + g.best : ""}">${g.best}°</span></td><td>${g.wins}</td><td>${g.pts}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
+  function viewPilota(id) {
+    const p = pById(id);
+    const races = sortedRaces();
+    const st = standings(races);
+    const idx = st.findIndex((r) => r.p.id === id), row = st[idx];
+    const mine = races.map((r, i) => ({ r, n: i + 1, pos: (r.order || []).indexOf(id) + 1 })).filter((x) => x.pos);
+    const others = [...S.players].sort((a, b) => (a.name || "").localeCompare(b.name || "", "it"));
+    let h = `<div class="section">
+      <div class="cal-top"><button class="btn sm" id="p-back">← Indietro</button>
+        <label class="f" style="flex:0 1 240px">Scheda di<select id="pilot-sel">${others.map((o) => `<option value="${esc(o.id)}" ${o.id === id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></label></div>
+      <div class="pilot-head" style="--car:${safeColor(p.color)}"><div><div class="eyebrow">${esc((CARS.find((c) => c.c === p.color) || {}).n || "Pilota")}${races.length ? ` · ${idx + 1}° in classifica` : ""}</div><h2 style="margin:0;font-size:clamp(30px,7vw,44px)">${esc(p.name)}</h2></div></div>`;
+
+    if (!mine.length) {
+      h += `<div class="empty"><b>Ancora ai box</b><span class="note">${esc(p.name)} non ha ancora corso una gara del campionato: statistiche e garage compariranno dopo la prima.</span></div>`;
+    } else {
+      const best = Math.min(...mine.map((x) => x.pos));
+      const dc = dropsCfg();
+      const tile = (v, l, s) => `<div class="tile"><b>${v}</b><span>${l}</span>${s ? `<small>${s}</small>` : ""}</div>`;
+      h += `<div class="tiles">
+        ${tile(idx + 1 + "°", "Classifica", idx === 0 ? "in testa" : "−" + (st[0].pts - row.pts) + " dal primo")}
+        ${tile(row.pts, "Punti", dc.n > 0 && row.droppedPts ? row.gross + " lordi, −" + row.droppedPts + " scartati" : "")}
+        ${tile(mine.length, "Gare corse", "su " + races.length)}
+        ${tile(row.wins, "Vittorie", row.races ? Math.round((row.wins / row.races) * 100) + "% delle gare" : "")}
+        ${tile(row.podi, "Podi", "")}
+        ${tile(fmt1(row.sumPos / row.races) + "°", "Media arrivo", "migliore: " + best + "°")}
+        ${tile(fmt1(row.gross / row.races), "Punti a gara", "")}
+      </div>`;
+
+      // Distribuzione degli arrivi
+      const maxP = Math.max(...mine.map((x) => x.pos), ...races.map((r) => (r.order || []).length));
+      const cnt = new Array(maxP).fill(0); mine.forEach((x) => cnt[x.pos - 1]++);
+      const top = Math.max(1, ...cnt);
+      h += `<h3>Piazzamenti</h3><div class="bars">${cnt.map((c, i) => `<span class="bl ${posClass(i + 1)}">${i + 1}°</span><span class="bt"><span class="bf ${i < 3 ? "b" + (i + 1) : ""}" style="width:${(c / top) * 100}%"></span></span><span class="bc">${c || "–"}</span>`).join("")}</div>`;
+
+      // Garage: storia dei potenziamenti (una gara senza upgrade scritti non azzera il garage)
+      let prev = [], tl = [];
+      mine.forEach((x) => {
+        const u = splitUpg((x.r.upgrades || {})[id]); if (!u.length) return;
+        const add = u.filter((t) => !prev.includes(t)), lost = prev.filter((t) => !u.includes(t));
+        if (add.length || lost.length) tl.push({ x, add, lost });
+        prev = u;
+      });
+      h += `<h3>Garage</h3>`;
+      if (!prev.length) h += `<p class="note">Nessun potenziamento registrato. Si scrivono nella gara, accanto al pilota.</p>`;
+      else {
+        h += `<div class="race"><div class="lu-h">Garage attuale · <b>${prev.length}</b> ${prev.length === 1 ? "potenziamento" : "potenziamenti"}</div><div class="upg" style="margin:0">${tags(prev)}</div></div>`;
+        h += `<div class="tl">${tl.map((t) => `<div class="tl-row"><span class="tl-g">G${t.x.n}</span><span class="tl-t">${esc(t.x.r.track || "")}<span class="note"> · ${esc(fmtDate(t.x.r.date))}</span></span><span class="upg" style="margin:0">${tags(t.add.map((a) => "+ " + a))}${tags(t.lost.map((a) => "− " + a), "lost")}</span></div>`).join("")}</div>`;
+        h += `<p class="note">Quando ha guadagnato (+) o perso (−) ogni potenziamento, gara per gara.</p>`;
+      }
+
+      h += groupTable("Per circuito", "Circuito", groupStats(mine, "track"));
+      h += groupTable("Per meteo", "Meteo", groupStats(mine, "weather"));
+
+      // Testa a testa
+      const h2h = S.players.filter((o) => o.id !== id).map((o) => {
+        let ahead = 0, behind = 0;
+        mine.forEach((x) => { const op = (x.r.order || []).indexOf(o.id) + 1; if (!op) return; if (x.pos < op) ahead++; else behind++; });
+        return { o, ahead, behind };
+      }).filter((v) => v.ahead + v.behind).sort((a, b) => (b.ahead - b.behind) - (a.ahead - a.behind));
+      if (h2h.length) h += `<h3>Testa a testa</h3><div class="table-wrap"><table><thead><tr><th class="l">Rivale</th><th>Gare insieme</th><th>Davanti</th><th>Dietro</th></tr></thead><tbody>${h2h.map((v) => `<tr><td class="l">${driverLink(v.o)}</td><td>${v.ahead + v.behind}</td><td style="color:${v.ahead > v.behind ? "var(--ok)" : "inherit"}">${v.ahead}</td><td style="color:${v.behind > v.ahead ? "var(--accent)" : "inherit"}">${v.behind}</td></tr>`).join("")}</tbody></table></div>`;
+
+      // Storico gare
+      h += `<h3>Tutte le sue gare</h3><div class="table-wrap"><table><thead><tr><th class="l">Gara</th><th class="l">Circuito</th><th class="l">Meteo</th><th>Arrivo</th><th>Punti</th></tr></thead><tbody>`;
+      [...mine].reverse().forEach((x) => {
+        const dr = row.droppedRaces.has(x.r.id);
+        h += `<tr><td class="l">G${x.n} <span class="gap">${esc(fmtDate(x.r.date))}</span></td><td class="l">${esc(x.r.track || "")}</td><td class="l gap">${esc(x.r.weather || "—")}</td><td><span class="cell ${x.pos <= 3 ? "c" + x.pos : ""}${dr ? " drop" : ""}" ${dr ? 'title="Scartato"' : ""}>${x.pos}°</span> <span class="gap">/ ${(x.r.order || []).length}</span></td><td>${dr ? `<s class="gap">${ptsFor(x.pos)}</s>` : ptsFor(x.pos)}</td></tr>`;
+      });
+      h += `</tbody></table></div>`;
+      if (mine.some((x) => row.droppedRaces.has(x.r.id))) h += `<p class="note">I risultati barrati sono scartati.</p>`;
+    }
+
+    // Prossime serate
+    const up = upcomingEvents();
+    if (up.length) {
+      h += `<h3>Prossime serate</h3><div class="ev-races">${up.map((ev) => {
+        const L = eventLineup(ev), t = L.tit.indexOf(id), r = L.ris.indexOf(id);
+        const s = t >= 0 ? `<span class="pill">Titolare</span>` : r >= 0 ? `<span class="pill res">Riserva ${r + 1}</span>` : `<span class="note">Non confermato</span>`;
+        return `<div class="ev-race"><span class="ev-t">${esc(dayFmt(ev.date))}${ev.time ? " · " + esc(ev.time) : ""}${ev.place ? ` <span class="note">${esc(ev.place)}</span>` : ""}</span>${s}</div>`;
+      }).join("")}</div>`;
+    }
+    return h + `</div>`;
   }
 
   /* ---------- calendario ---------- */
@@ -647,7 +768,8 @@ function makeDb() {
     });
     const loading = !S.noDb && !(S.loaded.p && S.loaded.r) && !S.players.length && !S.races.length;
     const v = { classifica: viewClassifica, calendario: viewCalendario, gare: viewGare, nuova: viewNuova, piloti: viewPiloti, regole: viewRegole }[S.tab] || viewClassifica;
-    $("#view").innerHTML = loading ? `<div class="empty"><b>Ai box…</b><span class="note">Carico piloti e gare del campionato.</span></div>` : v();
+    const pv = S.pilot && pById(S.pilot);
+    $("#view").innerHTML = loading ? `<div class="empty"><b>Ai box…</b><span class="note">Carico piloti e gare del campionato.</span></div>` : pv ? viewPilota(S.pilot) : v();
     drawChart();
   }
 
@@ -707,7 +829,7 @@ function makeDb() {
   }
   document.addEventListener("focusout", () => { setTimeout(() => { if (S.pending) { S.pending = false; renderFromData(); } }, 0); });
 
-  function setTab(t) { S.tab = t; S.armed = null; try { localStorage.setItem("heat-tab", t); } catch (e) {} render(); }
+  function setTab(t) { S.tab = t; S.armed = null; S.pilot = null; try { localStorage.setItem("heat-tab", t); } catch (e) {} render(); }
 
   /* ---------- events ---------- */
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) setTab(b.dataset.tab); });
@@ -724,6 +846,7 @@ function makeDb() {
   });
   $("#view").addEventListener("change", async (e) => {
     const t = e.target;
+    if (t.id === "pilot-sel") { S.pilot = t.value; t.blur(); render(); return; }
     if (t.id === "me-sel") { S.me = t.value; try { localStorage.setItem("heat-me", t.value); } catch (er) {} t.blur(); render(); return; }
     if (t.id === "c-drop-on") { $("#c-drop-n").disabled = !t.checked; $("#c-drop-unit").disabled = !t.checked; return; }
     if (t.dataset.rename) {
@@ -748,6 +871,8 @@ function makeDb() {
     const b = e.target.closest("button"); if (!b) return;
     const d = S.draft;
     if (b.dataset.go) return setTab(b.dataset.go);
+    if (b.dataset.pilot) { S.pilot = b.dataset.pilot; S.armed = null; render(); window.scrollTo({ top: 0 }); return; }
+    if (b.id === "p-back") { S.pilot = null; render(); return; }
     if (b.id === "p-add") return addPlayer();
     if (b.dataset.color) return write(() => db.doc("players/" + b.dataset.pid).update({ color: b.dataset.color }));
     if (b.dataset.delplayer) {
