@@ -150,6 +150,11 @@ input[type="text"], input[type="date"], input[type="number"] { font: 500 16px va
 .order-row { display: grid; grid-template-columns: 34px 1fr auto auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: var(--r); background: var(--surface-2); }
 .order-row .rp { font-family: var(--font-display); font-weight: 800; font-size: 20px; text-align: center; }
 .order-row .rpts { font-family: var(--font-data); color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.car-btn { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font: 600 13px var(--font-body); cursor: pointer; }
+.race-color { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.race-color .sw { width: 28px; height: 28px; }
+.race-color .sw.taken { opacity: .3; }
+.clash { grid-column: 2 / -1; margin: 0; font-size: 14px; font-weight: 600; color: var(--accent); }
 .order-row .ctl { display: flex; gap: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 999px; border: 1px dashed var(--line); background: transparent; color: var(--fg); font: 600 15px var(--font-body); cursor: pointer; }
@@ -329,6 +334,11 @@ function makeDb() {
   const ptsIn = (race, id) => { const p = posIn(race, id); return p ? ptsFor(p) : 0; };
   const wildPill = `<span class="pill res" style="margin-left:8px">Wild card</span>`;
 
+  // Colore dell'auto nella singola gara (race.colors); se manca vale quello principale della scheda pilota.
+  const colorIn = (race, id) => (race.colors || {})[id] || (pById(id) || {}).color;
+  const pIn = (race, id) => { const p = pById(id); return p && { ...p, color: colorIn(race, id) }; };
+  const carName = (c) => ((CARS.find((x) => x.c === c) || {}).n || "").replace(/ \(.*\)$/, "");
+
   const S = {
     all: [], configs: {}, otherRaces: [], racesBy: {},
     get config() { return S.configs[cfgIdOf(GAME, CH)] || null; },
@@ -472,7 +482,7 @@ function makeDb() {
     races.map((r, i) => ({ r, n: i + 1 })).reverse().forEach(({ r, n }) => {
       h += `<article class="race"><div class="race-head"><div class="race-title"><small>Gara ${n}</small>${esc(r.track || "Circuito")}${r.weather ? `<span class="wx">${esc(r.weather)}</span>` : ""}</div><div class="race-meta">${esc(fmtDate(r.date))} · ${(r.order || []).length} piloti</div></div><div class="result">`;
       (r.order || []).forEach((id, i) => {
-        h += `<span class="rp ${posClass(i + 1)}">${i + 1}</span>${isWild(r, id) ? `<span>${driver(pById(id))}${wildPill}</span><span class="rpts">—</span>` : `${driverLink(pById(id))}<span class="rpts">+${ptsIn(r, id)} pt</span>`}`;
+        h += `<span class="rp ${posClass(i + 1)}">${i + 1}</span>${isWild(r, id) ? `<span>${driver(pIn(r, id))}${wildPill}</span><span class="rpts">—</span>` : `${driverLink(pIn(r, id))}<span class="rpts">+${ptsIn(r, id)} pt</span>`}`;
         const up = splitUpg((r.upgrades || {})[id]);
         if (up.length) h += `<span class="upg">${up.map((u) => `<span class="upg-tag">${esc(u)}</span>`).join("")}</span>`;
       });
@@ -487,13 +497,22 @@ function makeDb() {
     return h + `</div>`;
   }
 
-  function newDraft() { return { date: today(), track: "", weather: "", notes: "", order: [], wild: [], upgrades: {} }; }
+  function newDraft() { return { date: today(), track: "", weather: "", notes: "", order: [], wild: [], colors: {}, upgrades: {} }; }
   const splitUpg = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
   // Garage del pilota: gli upgrade della sua gara più recente (fino a una certa data, esclusa la gara in modifica).
   function lastGarage(id, uptoDate, excludeId) {
     const rs = sortedRaces().filter((r) => r.id !== excludeId && (!uptoDate || !r.date || r.date <= uptoDate) && (r.order || []).includes(id) && !isWild(r, id));
     for (let i = rs.length - 1; i >= 0; i--) { const u = splitUpg((rs[i].upgrades || {})[id]); if (u.length) return u.join(", "); }
     return "";
+  }
+
+  // Scelta del colore per la sola gara in compilazione, con avviso se due piloti hanno la stessa auto.
+  function carPicker(d, id) {
+    const mine = colorIn(d, id), users = (c) => d.order.filter((o) => o !== id && colorIn(d, o) === c).map((o) => (pById(o) || {}).name || "un altro pilota");
+    const same = users(mine), main = (pById(id) || {}).color;
+    let h = same.length ? `<p class="clash">Stesso colore di ${esc(same.join(", "))}: uno dei due cambi auto.</p>` : "";
+    if (S.carOf === id) h += `<div class="race-color">${CARS.map((c) => { const u = users(c.c); return `<button class="sw${u.length ? " taken" : ""}" title="${esc(c.n)}${u.length ? " · di " + esc(u.join(", ")) : ""}" aria-label="Auto ${esc(c.n)} per questa gara" aria-pressed="${mine === c.c}" style="background:${c.c}" data-carcolor="${c.c}" data-pid="${esc(id)}"></button>`; }).join("")}<span class="note">Solo per questa gara${mine !== main && carName(main) ? `; il principale resta ${esc(carName(main).toLowerCase())}` : ""}.</span></div>`;
+    return h;
   }
 
   function viewNuova() {
@@ -518,10 +537,11 @@ function makeDb() {
     else {
       h += `<div class="order">`;
       d.order.forEach((id, i) => {
-        h += `<div class="order-row"><span class="rp ${posClass(i + 1)}">${i + 1}</span><span>${driver(pById(id))}${isWild(d, id) ? wildPill : ""}</span><span class="rpts">${isWild(d, id) ? "—" : "+" + ptsIn(d, id)}</span><span class="ctl">
+        h += `<div class="order-row"><span class="rp ${posClass(i + 1)}">${i + 1}</span><span>${driver(pIn(d, id))}${isWild(d, id) ? wildPill : ""}<button class="car-btn" data-carof="${esc(id)}" aria-expanded="${S.carOf === id}">Colore</button></span><span class="rpts">${isWild(d, id) ? "—" : "+" + ptsIn(d, id)}</span><span class="ctl">
           <button class="btn sm" data-up="${i}" ${i === 0 ? "disabled" : ""} aria-label="Sposta su">↑</button>
           <button class="btn sm" data-down="${i}" ${i === d.order.length - 1 ? "disabled" : ""} aria-label="Sposta giù">↓</button>
           <button class="btn sm" data-rm="${i}" aria-label="Togli">✕</button></span>
+          ${carPicker(d, id)}
           ${G().garage ? `<input type="text" class="upg-in" id="f-upg-${esc(id)}" data-upg="${esc(id)}" list="upglist" placeholder="Upgrade del garage (separati da virgola, restano alla gara dopo)" value="${esc((d.upgrades || {})[id] || "")}" autocomplete="off">` : ""}</div>`;
       });
       h += `</div>`;
@@ -560,7 +580,7 @@ function makeDb() {
     let h = `<div class="section"><h2>Piloti</h2>`;
     if (S.canWrite) h += `<div class="add-row"><input type="text" id="p-new" placeholder="Nome del pilota" maxlength="40"><button class="btn go" id="p-add">Iscrivi</button></div>`;
     if (!S.players.length) h += `<p class="note">Nessun pilota iscritto. ${G().seatsNote}</p>`;
-    else h += `<p class="note" style="margin:0"><b>${S.players.length}</b> ${S.players.length === 1 ? "iscritto" : "iscritti"} a ${esc(champName())}. Nome e colore valgono in tutti i campionati; gare e statistiche restano separate.${multi ? " Ogni pilota può partecipare a più campionati: tocca i nomi sotto al pilota per iscriverlo o toglierlo." : ""}</p>`;
+    else h += `<p class="note" style="margin:0"><b>${S.players.length}</b> ${S.players.length === 1 ? "iscritto" : "iscritti"} a ${esc(champName())}. Il colore è quello principale, usato in classifica: in una singola gara si può cambiare quando si registrano i risultati.${multi ? " Nome e colore valgono in tutti i campionati, gare e statistiche restano separate." : ""}${multi ? " Ogni pilota può partecipare a più campionati: tocca i nomi sotto al pilota per iscriverlo o toglierlo." : ""}</p>`;
     h += `<div class="players">`;
     [...S.players].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).forEach((p) => {
       const n = counts[p.id] || 0;
@@ -1051,7 +1071,9 @@ function makeDb() {
       return render();
     }
     if (b.dataset.pickwild && d) { d.order.push(b.dataset.pickwild); d.wild = [...(d.wild || []), b.dataset.pickwild]; return render(); }
-    if (b.dataset.rm && d) { d.wild = (d.wild || []).filter((id) => id !== d.order[+b.dataset.rm]); d.order.splice(+b.dataset.rm, 1); return render(); }
+    if (b.dataset.carof) { S.carOf = S.carOf === b.dataset.carof ? null : b.dataset.carof; return render(); }
+    if (b.dataset.carcolor && d) { d.colors = { ...(d.colors || {}), [b.dataset.pid]: b.dataset.carcolor }; S.carOf = null; return render(); }
+    if (b.dataset.rm && d) { if (d.colors) delete d.colors[d.order[+b.dataset.rm]]; d.wild = (d.wild || []).filter((id) => id !== d.order[+b.dataset.rm]); d.order.splice(+b.dataset.rm, 1); return render(); }
     if (b.dataset.up && d) { const i = +b.dataset.up; [d.order[i - 1], d.order[i]] = [d.order[i], d.order[i - 1]]; return render(); }
     if (b.dataset.down && d) { const i = +b.dataset.down; [d.order[i + 1], d.order[i]] = [d.order[i], d.order[i + 1]]; return render(); }
     if (b.id === "f-cancel") { S.draft = newDraft(); const wasEdit = S.editing; S.editing = null; return wasEdit ? setTab("gare") : render(); }
@@ -1060,6 +1082,8 @@ function makeDb() {
       if (body.order.length < 2 || !body.track) return;
       if (d.eventId) { body.eventId = d.eventId; body.slot = d.slot || 0; }
       const wild = (d.wild || []).filter((id) => body.order.includes(id)); if (wild.length) body.wild = wild;
+      // Si salvano i colori di tutti: se un pilota poi cambia quello principale, le gare già corse non cambiano.
+      body.colors = Object.fromEntries(body.order.map((id) => [id, colorIn(d, id)]).filter(([, c]) => c));
       body.upgrades = {};
       if (G().garage) body.order.forEach((id) => { const u = splitUpg((d.upgrades || {})[id]); if (u.length) body.upgrades[id] = u.join(", "); });
       b.disabled = true;
@@ -1071,7 +1095,7 @@ function makeDb() {
     }
     if (b.dataset.edit) {
       const r = S.races.find((x) => x.id === b.dataset.edit); if (!r) return;
-      S.editing = r.id; S.draft = { date: r.date || today(), track: r.track || "", weather: r.weather || "", notes: r.notes || "", order: [...(r.order || [])], wild: [...(r.wild || [])], upgrades: { ...(r.upgrades || {}) }, eventId: r.eventId || null, slot: r.slot || 0 };
+      S.editing = r.id; S.draft = { date: r.date || today(), track: r.track || "", weather: r.weather || "", notes: r.notes || "", order: [...(r.order || [])], wild: [...(r.wild || [])], colors: { ...(r.colors || {}) }, upgrades: { ...(r.upgrades || {}) }, eventId: r.eventId || null, slot: r.slot || 0 };
       return setTab("nuova");
     }
     if (b.dataset.delrace) {
