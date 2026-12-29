@@ -319,11 +319,21 @@ function makeDb() {
   const otherChamps = () => allChamps().filter((x) => !(x.g === GAME && x.ch === CH));
   const inRace = (list, id) => list.some((r) => (r.order || []).includes(id));
 
+  // Wild card: ospiti di una sola gara (race.wild = [ids]); mai in classifica né nelle statistiche del campionato.
+  const isWild = (race, id) => (race.wild || []).includes(id);
+  const raced = (list, id) => list.some((x) => (x.order || []).includes(id) && !isWild(x, id));
+  const wildSteals = () => !(S.config && S.config.wildPts === "libera");
+  // Ordine che conta per punti e statistiche: con le wild card "trasparenti" chi arriva dietro sale di un posto.
+  const scoring = (race) => { const o = race.order || []; return wildSteals() ? o : o.filter((id) => !isWild(race, id)); };
+  const posIn = (race, id) => isWild(race, id) ? 0 : scoring(race).indexOf(id) + 1;
+  const ptsIn = (race, id) => { const p = posIn(race, id); return p ? ptsFor(p) : 0; };
+  const wildPill = `<span class="pill res" style="margin-left:8px">Wild card</span>`;
+
   const S = {
     all: [], configs: {}, otherRaces: [], racesBy: {},
     get config() { return S.configs[cfgIdOf(GAME, CH)] || null; },
     // Iscritti al campionato aperto. Senza elenco "members" valgono tutti; chi ha già corso qui resta sempre visibile.
-    get players() { const m = S.config && S.config.members; return m ? S.all.filter((p) => m[p.id] || inRace(S.races, p.id)) : S.all; },
+    get players() { const m = S.config && S.config.members; return m ? S.all.filter((p) => m[p.id] || raced(S.races, p.id)) : S.all; },
     tab: "classifica",
     races: [],
     events: [], rsvp: [],
@@ -345,15 +355,26 @@ function makeDb() {
   const ptsFor = (pos) => points()[pos - 1] ?? 0;
   const dropsCfg = () => { const c = S.config || {}; return { n: Math.max(0, Math.min(10, parseInt(c.drops, 10) || 0)), unit: c.dropUnit === "serata" ? "serata" : "gara" }; };
   const champName = () => (S.config && S.config.name) || G().defName;
-  const pById = (id) => S.players.find((p) => p.id === id);
+  const pById = (id) => S.all.find((p) => p.id === id);
   const sortedRaces = () => [...S.races].sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt || 0) - (b.createdAt || 0));
 
+  // Unità per gli scarti. Con "gara", due gare dello stesso giorno senza piloti in comune (gruppi diversi) sono un turno solo:
+  // chi corre in una non risulta assente nell'altra.
+  function rounds(raceList, unit) {
+    const units = [];
+    raceList.forEach((r) => {
+      const o = r.order || [];
+      const u = units.find((x) => unit === "serata" ? x.key === (r.date || r.id) : r.date && x.key === r.date && !x.races.some((q) => (q.order || []).some((id) => o.includes(id))));
+      if (u) u.races.push(r); else units.push({ key: r.date || r.id, races: [r] });
+    });
+    return units;
+  }
   function standings(raceList) {
     raceList = raceList || sortedRaces();
     const rows = new Map();
     S.players.forEach((p) => rows.set(p.id, { p, pts: 0, races: 0, wins: 0, podi: 0, sumPos: 0, byPos: new Array(MAXPOS).fill(0) }));
-    raceList.forEach((r) => (r.order || []).forEach((id, i) => {
-      const row = rows.get(id); if (!row) return;
+    raceList.forEach((r) => scoring(r).forEach((id, i) => {
+      const row = rows.get(id); if (!row || isWild(r, id)) return;
       const pos = i + 1;
       row.pts += ptsFor(pos); row.races++; row.sumPos += pos;
       if (pos === 1) row.wins++;
@@ -363,15 +384,9 @@ function makeDb() {
     const list = [...rows.values()];
     // Scarti: ogni "unità" (gara o serata) vale per ogni pilota la somma dei suoi punti, 0 se assente.
     const { n, unit } = dropsCfg();
-    const units = [];
-    raceList.forEach((r) => {
-      const key = unit === "serata" ? (r.date || r.id) : r.id;
-      let u = units.find((x) => x.key === key);
-      if (!u) { u = { key, races: [] }; units.push(u); }
-      u.races.push(r);
-    });
+    const units = rounds(raceList, unit);
     list.forEach((row) => {
-      const per = units.map((u, i) => ({ i, pts: u.races.reduce((s, r) => { const p = (r.order || []).indexOf(row.p.id) + 1; return s + (p ? ptsFor(p) : 0); }, 0) }));
+      const per = units.map((u, i) => ({ i, pts: u.races.reduce((s, r) => s + ptsIn(r, row.p.id), 0) }));
       const k = Math.min(n, Math.max(0, per.length - 1));
       const dropped = [...per].sort((a, b) => a.pts - b.pts || a.i - b.i).slice(0, k);
       row.gross = row.pts;
@@ -438,7 +453,7 @@ function makeDb() {
       st.forEach((row) => {
         h += `<tr><td class="l">${driverLink(row.p)}</td>`;
         races.forEach((r) => {
-          const pos = (r.order || []).indexOf(row.p.id) + 1;
+          const pos = posIn(r, row.p.id);
           const dr = row.droppedRaces.has(r.id) ? ` drop" title="Scartato` : "";
           h += pos ? `<td><span class="cell ${pos <= 3 ? "c" + pos : ""}${dr}">${pos}°</span></td>` : `<td><span class="cell none${dr}">–</span></td>`;
         });
@@ -457,7 +472,7 @@ function makeDb() {
     races.map((r, i) => ({ r, n: i + 1 })).reverse().forEach(({ r, n }) => {
       h += `<article class="race"><div class="race-head"><div class="race-title"><small>Gara ${n}</small>${esc(r.track || "Circuito")}${r.weather ? `<span class="wx">${esc(r.weather)}</span>` : ""}</div><div class="race-meta">${esc(fmtDate(r.date))} · ${(r.order || []).length} piloti</div></div><div class="result">`;
       (r.order || []).forEach((id, i) => {
-        h += `<span class="rp ${posClass(i + 1)}">${i + 1}</span>${driverLink(pById(id))}<span class="rpts">+${ptsFor(i + 1)} pt</span>`;
+        h += `<span class="rp ${posClass(i + 1)}">${i + 1}</span>${isWild(r, id) ? `<span>${driver(pById(id))}${wildPill}</span><span class="rpts">—</span>` : `${driverLink(pById(id))}<span class="rpts">+${ptsIn(r, id)} pt</span>`}`;
         const up = splitUpg((r.upgrades || {})[id]);
         if (up.length) h += `<span class="upg">${up.map((u) => `<span class="upg-tag">${esc(u)}</span>`).join("")}</span>`;
       });
@@ -472,11 +487,11 @@ function makeDb() {
     return h + `</div>`;
   }
 
-  function newDraft() { return { date: today(), track: "", weather: "", notes: "", order: [], upgrades: {} }; }
+  function newDraft() { return { date: today(), track: "", weather: "", notes: "", order: [], wild: [], upgrades: {} }; }
   const splitUpg = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
   // Garage del pilota: gli upgrade della sua gara più recente (fino a una certa data, esclusa la gara in modifica).
   function lastGarage(id, uptoDate, excludeId) {
-    const rs = sortedRaces().filter((r) => r.id !== excludeId && (!uptoDate || !r.date || r.date <= uptoDate) && (r.order || []).includes(id));
+    const rs = sortedRaces().filter((r) => r.id !== excludeId && (!uptoDate || !r.date || r.date <= uptoDate) && (r.order || []).includes(id) && !isWild(r, id));
     for (let i = rs.length - 1; i >= 0; i--) { const u = splitUpg((rs[i].upgrades || {})[id]); if (u.length) return u.join(", "); }
     return "";
   }
@@ -487,7 +502,8 @@ function makeDb() {
     if (!S.draft) S.draft = newDraft();
     const d = S.draft;
     const used = [...new Set([...G().tracks, ...S.races.map((r) => r.track).filter(Boolean)])];
-    const rest = S.players.filter((p) => !d.order.includes(p.id));
+    const busy = otherGroup(d);
+    const rest = S.players.filter((p) => !d.order.includes(p.id) && !busy.includes(p.id));
     let h = `<div class="section"><h2>${S.editing ? "Modifica gara" : "Nuova gara"}</h2>${evNote(d)}<div class="form">
       <div class="fields">
         <label class="f">Data<input type="date" id="f-date" value="${esc(d.date)}"></label>
@@ -502,7 +518,7 @@ function makeDb() {
     else {
       h += `<div class="order">`;
       d.order.forEach((id, i) => {
-        h += `<div class="order-row"><span class="rp ${posClass(i + 1)}">${i + 1}</span>${driver(pById(id))}<span class="rpts">+${ptsFor(i + 1)}</span><span class="ctl">
+        h += `<div class="order-row"><span class="rp ${posClass(i + 1)}">${i + 1}</span><span>${driver(pById(id))}${isWild(d, id) ? wildPill : ""}</span><span class="rpts">${isWild(d, id) ? "—" : "+" + ptsIn(d, id)}</span><span class="ctl">
           <button class="btn sm" data-up="${i}" ${i === 0 ? "disabled" : ""} aria-label="Sposta su">↑</button>
           <button class="btn sm" data-down="${i}" ${i === d.order.length - 1 ? "disabled" : ""} aria-label="Sposta giù">↓</button>
           <button class="btn sm" data-rm="${i}" aria-label="Togli">✕</button></span>
@@ -515,6 +531,9 @@ function makeDb() {
       h += `<div><h3 style="margin-top:0">${d.order.length ? "Poi è arrivato…" : "Al traguardo per primo"}</h3>${chipGroups(rest, d)}
         <p class="note" style="margin:8px 0 0">Chi non ha corso questa gara resta fuori: non prende punti.</p></div>`;
     }
+    const guests = S.all.filter((p) => !S.players.includes(p) && !d.order.includes(p.id) && !busy.includes(p.id)).sort((a, b) => (a.name || "").localeCompare(b.name || "", "it"));
+    if (guests.length) h += `<div><h3 style="margin-top:0">Wild card</h3><div class="chips">${guests.map((p) => `<button class="chip" data-pickwild="${esc(p.id)}">${carDot(p)}${esc(p.name)}</button>`).join("")}</div>
+        <p class="note" style="margin:8px 0 0">Ospiti solo per questa gara: toccali quando tocca a loro nell'ordine d'arrivo. Non entrano in classifica né nelle statistiche; ${wildSteals() ? "il loro posto ruba i punti a chi arriva dietro" : "chi arriva dietro prende i punti come se non ci fossero"} (si cambia in Impostazioni).</p></div>`;
     h += `<label class="f">Note (facoltative)<input type="text" id="f-notes" placeholder="${GAME === "heat" ? "Es. pioggia, 2 giri, legende in pista" : "Es. 3 giri, tracciato con salto"}" value="${esc(d.notes)}"></label>
       <div class="row-actions"><button class="btn go" id="f-save" ${d.order.length >= 2 && d.track.trim() ? "" : "disabled"}>${S.editing ? "Salva modifiche" : "Registra gara"}</button>
       ${S.editing || d.order.length ? `<button class="btn" id="f-cancel">${S.editing ? "Annulla" : "Ricomincia"}</button>` : ""}</div>
@@ -532,12 +551,12 @@ function makeDb() {
     const list = champsOf(GAME), multi = list.length > 1;
     // Un pilota può stare in quanti campionati vuole: un interruttore per ciascuno.
     const inChamps = (p) => !multi ? "" : `<div class="in-champs" role="group" aria-label="Campionati di ${esc(p.name)}"><span class="note">Partecipa a:</span>${list.map((x) => {
-      const raced = inRace(x.ch === CH ? S.races : S.racesBy[preOf(x.g, x.ch)] || [], p.id);
-      const on = raced || !(x.cfg && x.cfg.members) || !!x.cfg.members[p.id];
-      return `<button data-mch="${esc(x.ch)}" data-pid="${esc(p.id)}" aria-pressed="${on}" ${S.canWrite && !raced ? "" : "disabled"} ${raced ? 'title="Ci ha già corso: per toglierlo elimina prima quelle gare"' : ""}>${on ? "✓ " : "+ "}${esc(x.name)}</button>`;
+      const ran = raced(x.ch === CH ? S.races : S.racesBy[preOf(x.g, x.ch)] || [], p.id);
+      const on = ran || !(x.cfg && x.cfg.members) || !!x.cfg.members[p.id];
+      return `<button data-mch="${esc(x.ch)}" data-pid="${esc(p.id)}" aria-pressed="${on}" ${S.canWrite && !ran ? "" : "disabled"} ${ran ? 'title="Ci ha già corso: per toglierlo elimina prima quelle gare"' : ""}>${on ? "✓ " : "+ "}${esc(x.name)}</button>`;
     }).join("")}</div>`;
     const outside = S.all.filter((p) => !S.players.includes(p));
-    S.races.forEach((r) => (r.order || []).forEach((id) => { counts[id] = (counts[id] || 0) + 1; }));
+    S.races.forEach((r) => (r.order || []).filter((id) => !isWild(r, id)).forEach((id) => { counts[id] = (counts[id] || 0) + 1; }));
     let h = `<div class="section"><h2>Piloti</h2>`;
     if (S.canWrite) h += `<div class="add-row"><input type="text" id="p-new" placeholder="Nome del pilota" maxlength="40"><button class="btn go" id="p-add">Iscrivi</button></div>`;
     if (!S.players.length) h += `<p class="note">Nessun pilota iscritto. ${G().seatsNote}</p>`;
@@ -561,7 +580,7 @@ function makeDb() {
       [...outside].sort((a, b) => (a.name || "").localeCompare(b.name || "", "it")).forEach((p) => {
         const where = otherChamps().filter((x) => x.cfg && x.cfg.members && x.cfg.members[p.id]).map((x) => x.name);
         const armed = S.armed === "player:" + p.id;
-        h += `<div class="player"><span style="flex:1 1 160px">${driver(p)}</span>${S.canWrite ? `${multi ? "" : `<button class="btn sm" data-enroll="${esc(p.id)}">Iscrivi qui</button>`}${where.length || inRace(S.otherRaces, p.id) ? "" : `<button class="btn sm danger ${armed ? "armed" : ""}" data-delplayer="${esc(p.id)}">${armed ? "Conferma" : "Elimina"}</button>`}` : ""}${inChamps(p)}</div>`;
+        h += `<div class="player"><span style="flex:1 1 160px">${driver(p)}</span>${S.canWrite ? `${multi ? "" : `<button class="btn sm" data-enroll="${esc(p.id)}">Iscrivi qui</button>`}${where.length || inRace(S.otherRaces, p.id) || inRace(S.races, p.id) ? "" : `<button class="btn sm danger ${armed ? "armed" : ""}" data-delplayer="${esc(p.id)}">${armed ? "Conferma" : "Elimina"}</button>`}` : ""}${inChamps(p)}</div>`;
       });
       h += `</div>`;
     }
@@ -591,7 +610,7 @@ function makeDb() {
     const races = sortedRaces();
     const st = standings(races);
     const idx = st.findIndex((r) => r.p.id === id), row = st[idx];
-    const mine = races.map((r, i) => ({ r, n: i + 1, pos: (r.order || []).indexOf(id) + 1 })).filter((x) => x.pos);
+    const mine = races.map((r, i) => ({ r, n: i + 1, pos: posIn(r, id) })).filter((x) => x.pos);
     const others = [...S.players].sort((a, b) => (a.name || "").localeCompare(b.name || "", "it"));
     let h = `<div class="section">
       <div class="cal-top"><button class="btn sm" id="p-back">← Indietro</button>
@@ -607,7 +626,7 @@ function makeDb() {
       h += `<div class="tiles">
         ${tile(idx + 1 + "°", "Classifica", idx === 0 ? "in testa" : "−" + (st[0].pts - row.pts) + " dal primo")}
         ${tile(row.pts, "Punti", dc.n > 0 && row.droppedPts ? row.gross + " lordi, −" + row.droppedPts + " scartati" : "")}
-        ${tile(mine.length, "Gare corse", "su " + races.length)}
+        ${tile(mine.length, "Gare corse", "su " + rounds(races, "gara").length)}
         ${tile(row.wins, "Vittorie", row.races ? Math.round((row.wins / row.races) * 100) + "% delle gare" : "")}
         ${tile(row.podi, "Podi", "")}
         ${tile(fmt1(row.sumPos / row.races) + "°", "Media arrivo", "migliore: " + best + "°")}
@@ -615,7 +634,7 @@ function makeDb() {
       </div>`;
 
       // Distribuzione degli arrivi
-      const maxP = Math.max(...mine.map((x) => x.pos), ...races.map((r) => (r.order || []).length));
+      const maxP = Math.max(...mine.map((x) => x.pos), ...races.map((r) => scoring(r).length));
       const cnt = new Array(maxP).fill(0); mine.forEach((x) => cnt[x.pos - 1]++);
       const top = Math.max(1, ...cnt);
       h += `<h3>Piazzamenti</h3><div class="bars">${cnt.map((c, i) => `<span class="bl ${posClass(i + 1)}">${i + 1}°</span><span class="bt"><span class="bf ${i < 3 ? "b" + (i + 1) : ""}" style="width:${(c / top) * 100}%"></span></span><span class="bc">${c || "–"}</span>`).join("")}</div>`;
@@ -642,7 +661,7 @@ function makeDb() {
       // Testa a testa
       const h2h = S.players.filter((o) => o.id !== id).map((o) => {
         let ahead = 0, behind = 0;
-        mine.forEach((x) => { const op = (x.r.order || []).indexOf(o.id) + 1; if (!op) return; if (x.pos < op) ahead++; else behind++; });
+        mine.forEach((x) => { const op = posIn(x.r, o.id); if (!op) return; if (x.pos < op) ahead++; else behind++; });
         return { o, ahead, behind };
       }).filter((v) => v.ahead + v.behind).sort((a, b) => (b.ahead - b.behind) - (a.ahead - a.behind));
       if (h2h.length) h += `<h3>Testa a testa</h3><div class="table-wrap"><table><thead><tr><th class="l">Rivale</th><th>Gare insieme</th><th>Davanti</th><th>Dietro</th></tr></thead><tbody>${h2h.map((v) => `<tr><td class="l">${driverLink(v.o)}</td><td>${v.ahead + v.behind}</td><td style="color:${v.ahead > v.behind ? "var(--ok)" : "inherit"}">${v.ahead}</td><td style="color:${v.behind > v.ahead ? "var(--accent)" : "inherit"}">${v.behind}</td></tr>`).join("")}</tbody></table></div>`;
@@ -651,7 +670,7 @@ function makeDb() {
       h += `<h3>Tutte le sue gare</h3><div class="table-wrap"><table><thead><tr><th class="l">Gara</th><th class="l">Circuito</th>${G().weather ? `<th class="l">Meteo</th>` : ""}<th>Arrivo</th><th>Punti</th></tr></thead><tbody>`;
       [...mine].reverse().forEach((x) => {
         const dr = row.droppedRaces.has(x.r.id);
-        h += `<tr><td class="l">G${x.n} <span class="gap">${esc(fmtDate(x.r.date))}</span></td><td class="l">${esc(x.r.track || "")}</td>${G().weather ? `<td class="l gap">${esc(x.r.weather || "—")}</td>` : ""}<td><span class="cell ${x.pos <= 3 ? "c" + x.pos : ""}${dr ? " drop" : ""}" ${dr ? 'title="Scartato"' : ""}>${x.pos}°</span> <span class="gap">/ ${(x.r.order || []).length}</span></td><td>${dr ? `<s class="gap">${ptsFor(x.pos)}</s>` : ptsFor(x.pos)}</td></tr>`;
+        h += `<tr><td class="l">G${x.n} <span class="gap">${esc(fmtDate(x.r.date))}</span></td><td class="l">${esc(x.r.track || "")}</td>${G().weather ? `<td class="l gap">${esc(x.r.weather || "—")}</td>` : ""}<td><span class="cell ${x.pos <= 3 ? "c" + x.pos : ""}${dr ? " drop" : ""}" ${dr ? 'title="Scartato"' : ""}>${x.pos}°</span> <span class="gap">/ ${scoring(x.r).length}</span></td><td>${dr ? `<s class="gap">${ptsFor(x.pos)}</s>` : ptsFor(x.pos)}</td></tr>`;
       });
       h += `</tbody></table></div>`;
       if (mine.some((x) => row.droppedRaces.has(x.r.id))) h += `<p class="note">I risultati barrati sono scartati.</p>`;
@@ -673,14 +692,25 @@ function makeDb() {
   const rsvpId = (eid, pid) => eid + "~" + pid;
   const dayFmt = (s) => { const d = new Date((s || "") + "T12:00:00"); return isNaN(d) ? (s || "—") : d.toLocaleDateString("it-IT", { weekday: "short", day: "numeric", month: "short" }); };
   function eventLineup(ev) {
-    const conf = S.rsvp.filter((r) => r.eventId === ev.id && pById(r.playerId)).sort((a, b) => (a.at || 0) - (b.at || 0));
-    const seats = Math.max(2, Math.min(MAXPOS, parseInt(ev.seats, 10) || MAXPOS));
-    return { seats, tit: conf.slice(0, seats).map((r) => r.playerId), ris: conf.slice(seats).map((r) => r.playerId), confIds: new Set(conf.map((r) => r.playerId)) };
+    const conf = S.rsvp.filter((r) => r.eventId === ev.id && S.players.some((p) => p.id === r.playerId)).sort((a, b) => (a.at || 0) - (b.at || 0));
+    const per = Math.max(2, Math.min(MAXPOS, parseInt(ev.seats, 10) || MAXPOS));
+    const seats = isSplit(ev) ? per * 2 : per;
+    return { seats, per, tit: conf.slice(0, seats).map((r) => r.playerId), ris: conf.slice(seats).map((r) => r.playerId), confIds: new Set(conf.map((r) => r.playerId)) };
   }
-  const evTracks = (ev) => { const n = ev.nRaces === 2 ? 2 : 1; return [...Array(n).keys()].map((i) => (ev.tracks || [])[i] || ""); };
+  // Formati: "auto" = una gara, o due con gruppi diversi se i confermati superano i posti; "split" = sempre due gruppi; "1"; "2" = due gare con gli stessi piloti.
+  const evMode = (ev) => ev.mode || (ev.nRaces === 2 ? "2" : "1");
+  const isSplit = (ev) => evMode(ev) === "auto" || evMode(ev) === "split";
+  const evCount = (ev) => {
+    const m = evMode(ev); if (m !== "auto") return m === "1" ? 1 : 2;
+    const L = eventLineup(ev);
+    return L.tit.length > L.per || S.races.some((r) => r.eventId === ev.id && r.slot === 1) ? 2 : 1;
+  };
+  // Chi ha già corso nell'altra gara della serata a gruppi diversi.
+  const otherGroup = (d) => { const ev = d.eventId && S.events.find((x) => x.id === d.eventId); return ev && isSplit(ev) ? S.races.filter((r) => r.eventId === ev.id && r.id !== S.editing && (r.slot || 0) !== (d.slot || 0)).flatMap((r) => r.order || []) : []; };
+  const evTracks = (ev) => { const n = evCount(ev); return [...Array(n).keys()].map((i) => (ev.tracks || [])[i] || ""); };
   const upcomingEvents = () => S.events.filter((e) => (e.date || "") >= today()).sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || ""));
   const pastEvents = () => S.events.filter((e) => (e.date || "") < today()).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  function newEvDraft() { return { date: "", time: "21:00", place: "", nRaces: 2, t1: "", t2: "", seats: MAXPOS, notes: "" }; }
+  function newEvDraft() { return { date: "", time: "21:00", place: "", mode: "auto", t1: "", t2: "", seats: MAXPOS, notes: "" }; }
 
   function chipGroups(rest, d) {
     const chip = (p) => `<button class="chip" data-pick="${esc(p.id)}">${carDot(p)}${esc(p.name)}</button>`;
@@ -693,7 +723,7 @@ function makeDb() {
   }
   function evNote(d) {
     const ev = d.eventId && S.events.find((x) => x.id === d.eventId);
-    return ev ? `<p class="note" style="margin:-4px 0 0">Gara ${(d.slot || 0) + 1} della serata di ${esc(dayFmt(ev.date))}. I piloti confermati sono in cima.</p>` : "";
+    return ev ? `<p class="note" style="margin:-4px 0 0">Gara ${(d.slot || 0) + 1} della serata di ${esc(dayFmt(ev.date))}. I piloti confermati sono in cima${otherGroup(d).length ? "; chi ha corso nell'altra gara non compare" : ""}.</p>` : "";
   }
 
   function viewCalendario() {
@@ -719,6 +749,8 @@ function makeDb() {
     h += `</div>`;
     if (ev.notes) h += `<div class="race-notes">${esc(ev.notes)}</div>`;
     const free = Math.max(0, L.seats - L.tit.length);
+    const nT = L.tit.length, two = evCount(ev) === 2;
+    if (isSplit(ev)) h += `<p class="note" style="margin:0">${two ? `<b>Due gare con gruppi diversi${nT >= 4 ? `: ${Math.ceil(nT / 2)} + ${Math.floor(nT / 2)} piloti` : ""}.</b> Ogni gara assegna i punti pieni, nella stessa classifica.` : `<b>Una gara sola.</b> Se i confermati superano ${L.per}, diventano due gare con gruppi diversi.`}</p>`;
     h += `<div class="lu-h"><b>${L.tit.length}/${L.seats}</b> in pista${L.ris.length ? ` · <b>${L.ris.length}</b> ${L.ris.length === 1 ? "riserva" : "riserve"}` : ""}${free && !past ? ` · ${free} ${free === 1 ? "posto libero" : "posti liberi"}` : ""}</div>`;
     const rows = [...S.players].sort((a, b) => (b.id === S.me) - (a.id === S.me) || (a.name || "").localeCompare(b.name || "", "it"));
     h += `<div class="ticks">`;
@@ -747,20 +779,20 @@ function makeDb() {
         <label class="f">Dove<input type="text" id="e-place" value="${esc(e.place)}" placeholder="Es. da Marco" maxlength="60"></label>
       </div>
       <div class="fields">
-        <label class="f">Gare nella serata<select id="e-n"><option value="1" ${e.nRaces === 1 ? "selected" : ""}>1 gara</option><option value="2" ${e.nRaces === 2 ? "selected" : ""}>2 gare</option></select></label>
+        <label class="f">Gare nella serata<select id="e-n">${[["auto", "In base ai presenti (1 o 2 gruppi)"], ["split", "2 gare, gruppi diversi"], ["1", "1 gara"], ["2", "2 gare, stessi piloti"]].map(([v, l]) => `<option value="${v}" ${e.mode === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="f">Circuito gara 1<input type="text" id="e-t1" list="evtracks" value="${esc(e.t1)}" placeholder="Da decidere" autocomplete="off"></label>
-        ${e.nRaces === 2 ? `<label class="f">Circuito gara 2<input type="text" id="e-t2" list="evtracks" value="${esc(e.t2)}" placeholder="Da decidere" autocomplete="off"></label>` : ""}
-        <label class="f">Posti in pista<input type="number" id="e-seats" min="2" max="${MAXPOS}" value="${esc(e.seats)}"></label>
+        ${e.mode !== "1" ? `<label class="f">Circuito gara 2${e.mode === "auto" ? " (se serve)" : ""}<input type="text" id="e-t2" list="evtracks" value="${esc(e.t2)}" placeholder="Da decidere" autocomplete="off"></label>` : ""}
+        <label class="f">${isSplit(e) ? "Posti per gara" : "Posti in pista"}<input type="number" id="e-seats" min="2" max="${MAXPOS}" value="${esc(e.seats)}"></label>
       </div>
       <datalist id="evtracks">${used.map((t) => `<option value="${esc(t)}"></option>`).join("")}</datalist>
       <label class="f">Note<input type="text" id="e-notes" value="${esc(e.notes)}" placeholder="${GAME === "heat" ? "Es. portate le espansioni" : "Es. portate i pezzi delle estensioni"}" maxlength="120"></label>
       <div class="row-actions"><button class="btn go" id="ev-save" ${e.date ? "" : "disabled"}>${S.evEditing ? "Salva modifiche" : "Aggiungi al calendario"}</button><button class="btn" id="ev-cancel">Annulla</button></div>
-      <p class="note" style="margin:0">Oltre i posti in pista, chi conferma diventa riserva.</p></div>`;
+      <p class="note" style="margin:0">${e.mode === "auto" ? "Se i confermati superano i posti di una gara, si fanno due gare dividendosi in due gruppi. " : ""}Oltre i posti disponibili, chi conferma diventa riserva.</p></div>`;
   }
   function evInput(t) {
     const e = S.evDraft;
     const m = { "e-date": "date", "e-time": "time", "e-place": "place", "e-t1": "t1", "e-t2": "t2", "e-seats": "seats", "e-notes": "notes" };
-    if (t.id === "e-n") { e.nRaces = t.value === "2" ? 2 : 1; render(); return; }
+    if (t.id === "e-n") { e.mode = t.value; render(); return; }
     if (m[t.id]) e[m[t.id]] = t.value;
     if (t.id === "e-date") { const s = $("#ev-save"); if (s) s.disabled = !t.value; }
   }
@@ -798,7 +830,14 @@ function makeDb() {
             <option value="serata" ${dc.unit === "serata" ? "selected" : ""}>L'intera serata (gare con la stessa data)</option>
           </select></label>
         </div>
-        <p class="note" style="margin:8px 0 0">Chi salta una serata prende 0 punti in quelle gare: con gli scarti attivi è proprio quel risultato a non contare. Se giocate più gare a sera, scegliete "L'intera serata". Gli scarti si applicano solo quando le gare (o serate) sono più degli scarti.</p>
+        <p class="note" style="margin:8px 0 0">Chi salta una serata prende 0 punti in quelle gare: con gli scarti attivi è proprio quel risultato a non contare. Se giocate più gare a sera, scegliete "L'intera serata". Gli scarti si applicano solo quando le gare (o serate) sono più degli scarti. Due gare della stessa sera con gruppi diversi contano come una sola: chi corre in una non è assente nell'altra.</p>
+      </div>
+      <div><h3 style="margin-top:6px">Wild card</h3>
+        <label class="f">Punti del posto occupato da una wild card<select id="c-wild" ${S.canWrite ? "" : "disabled"}>
+          <option value="ruba" ${wildSteals() ? "selected" : ""}>Li ruba: chi arriva dietro resta al suo posto</option>
+          <option value="libera" ${wildSteals() ? "" : "selected"}>Non li ruba: chi arriva dietro sale di un posto</option>
+        </select></label>
+        <p class="note" style="margin:8px 0 0">La wild card è un ospite che corre una sola gara: si sceglie in "+ Nuova gara" e non entra mai in classifica. Se vince: con "li ruba" il secondo prende i punti del 2° posto, con "non li ruba" quelli del 1°. La scelta vale per tutte le gare di questo campionato, anche quelle già giocate.</p>
       </div>
       ${S.canWrite ? `<div class="row-actions"><button class="btn go" id="c-save">Salva</button><button class="btn" id="c-reset">Ripristina 9-6-4-3-2-1</button></div>` : ""}
     </div>`;
@@ -852,7 +891,7 @@ function makeDb() {
     });
     const loading = !S.noDb && !(S.loaded.p && S.loaded.r) && !S.players.length && !S.races.length;
     const v = { classifica: viewClassifica, calendario: viewCalendario, gare: viewGare, nuova: viewNuova, piloti: viewPiloti, regole: viewRegole }[S.tab] || viewClassifica;
-    const pv = S.pilot && pById(S.pilot);
+    const pv = S.pilot && S.players.some((p) => p.id === S.pilot);
     $("#view").innerHTML = loading ? `<div class="empty"><b>Ai box…</b><span class="note">Carico piloti e gare del campionato.</span></div>` : pv ? viewPilota(S.pilot) : v();
     drawChart();
   }
@@ -1011,7 +1050,8 @@ function makeDb() {
       if (G().garage && d.upgrades[id] == null) { const prev = lastGarage(id, d.date, S.editing); if (prev) d.upgrades[id] = prev; }
       return render();
     }
-    if (b.dataset.rm && d) { d.order.splice(+b.dataset.rm, 1); return render(); }
+    if (b.dataset.pickwild && d) { d.order.push(b.dataset.pickwild); d.wild = [...(d.wild || []), b.dataset.pickwild]; return render(); }
+    if (b.dataset.rm && d) { d.wild = (d.wild || []).filter((id) => id !== d.order[+b.dataset.rm]); d.order.splice(+b.dataset.rm, 1); return render(); }
     if (b.dataset.up && d) { const i = +b.dataset.up; [d.order[i - 1], d.order[i]] = [d.order[i], d.order[i - 1]]; return render(); }
     if (b.dataset.down && d) { const i = +b.dataset.down; [d.order[i + 1], d.order[i]] = [d.order[i], d.order[i + 1]]; return render(); }
     if (b.id === "f-cancel") { S.draft = newDraft(); const wasEdit = S.editing; S.editing = null; return wasEdit ? setTab("gare") : render(); }
@@ -1019,6 +1059,7 @@ function makeDb() {
       const body = { date: d.date || today(), track: d.track.trim(), weather: (d.weather || "").trim(), notes: d.notes.trim(), order: d.order.filter((id) => pById(id)) };
       if (body.order.length < 2 || !body.track) return;
       if (d.eventId) { body.eventId = d.eventId; body.slot = d.slot || 0; }
+      const wild = (d.wild || []).filter((id) => body.order.includes(id)); if (wild.length) body.wild = wild;
       body.upgrades = {};
       if (G().garage) body.order.forEach((id) => { const u = splitUpg((d.upgrades || {})[id]); if (u.length) body.upgrades[id] = u.join(", "); });
       b.disabled = true;
@@ -1030,7 +1071,7 @@ function makeDb() {
     }
     if (b.dataset.edit) {
       const r = S.races.find((x) => x.id === b.dataset.edit); if (!r) return;
-      S.editing = r.id; S.draft = { date: r.date || today(), track: r.track || "", weather: r.weather || "", notes: r.notes || "", order: [...(r.order || [])], upgrades: { ...(r.upgrades || {}) }, eventId: r.eventId || null, slot: r.slot || 0 };
+      S.editing = r.id; S.draft = { date: r.date || today(), track: r.track || "", weather: r.weather || "", notes: r.notes || "", order: [...(r.order || [])], wild: [...(r.wild || [])], upgrades: { ...(r.upgrades || {}) }, eventId: r.eventId || null, slot: r.slot || 0 };
       return setTab("nuova");
     }
     if (b.dataset.delrace) {
@@ -1042,8 +1083,8 @@ function makeDb() {
     if (b.id === "ev-cancel") { S.evDraft = null; S.evEditing = null; return render(); }
     if (b.id === "ev-save" && S.evDraft) {
       const e = S.evDraft; if (!e.date) return;
-      const n = e.nRaces === 2 ? 2 : 1;
-      const body = { date: e.date, time: (e.time || "").trim(), place: (e.place || "").trim(), nRaces: n, tracks: [e.t1, e.t2].slice(0, n).map((x) => (x || "").trim()), seats: Math.max(2, Math.min(MAXPOS, parseInt(e.seats, 10) || MAXPOS)), notes: (e.notes || "").trim() };
+      const n = e.mode === "1" ? 1 : 2;
+      const body = { date: e.date, time: (e.time || "").trim(), place: (e.place || "").trim(), mode: e.mode, nRaces: e.mode === "auto" ? 1 : n, tracks: [e.t1, e.t2].slice(0, n).map((x) => (x || "").trim()), seats: Math.max(2, Math.min(MAXPOS, parseInt(e.seats, 10) || MAXPOS)), notes: (e.notes || "").trim() };
       const old = S.evEditing && S.events.find((x) => x.id === S.evEditing);
       body.createdAt = (old && old.createdAt) || Date.now();
       b.disabled = true;
@@ -1055,7 +1096,7 @@ function makeDb() {
     if (b.dataset.evedit) {
       const ev = S.events.find((x) => x.id === b.dataset.evedit); if (!ev) return;
       S.evEditing = ev.id;
-      S.evDraft = { date: ev.date || "", time: ev.time || "", place: ev.place || "", nRaces: ev.nRaces === 2 ? 2 : 1, t1: (ev.tracks || [])[0] || "", t2: (ev.tracks || [])[1] || "", seats: ev.seats || MAXPOS, notes: ev.notes || "" };
+      S.evDraft = { date: ev.date || "", time: ev.time || "", place: ev.place || "", mode: evMode(ev), t1: (ev.tracks || [])[0] || "", t2: (ev.tracks || [])[1] || "", seats: ev.seats || MAXPOS, notes: ev.notes || "" };
       render(); window.scrollTo({ top: 0, behavior: "smooth" }); return;
     }
     if (b.dataset.evdel) {
@@ -1097,7 +1138,7 @@ function makeDb() {
       const on = $("#c-drop-on").checked;
       const drops = on ? Math.max(1, Math.min(10, parseInt($("#c-drop-n").value, 10) || 1)) : 0;
       const dropUnit = $("#c-drop-unit").value === "serata" ? "serata" : "gara";
-      return write(() => db.doc(cfgPath()).set({ ...(S.config || {}), name, points: pts, drops, dropUnit }), "Impostazioni salvate");
+      return write(() => db.doc(cfgPath()).set({ ...(S.config || {}), name, points: pts, drops, dropUnit, wildPts: $("#c-wild").value === "libera" ? "libera" : "ruba" }), "Impostazioni salvate");
     }
   });
 
