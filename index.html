@@ -202,6 +202,15 @@ input[type="text"], input[type="date"], input[type="number"] { font: 500 16px va
 .game-switch button { font-family: var(--font-display); font-weight: 800; font-size: 18px; text-transform: uppercase; letter-spacing: .04em; padding: 6px 16px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 .game-switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .game-switch + nav.tabs { margin-top: 12px; }
+.champ-switch { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.champ-switch[hidden] { display: none; }
+.champ-switch button { font: 600 15px var(--font-body); padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); cursor: pointer; }
+.champ-switch button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.in-champs { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.in-champs button { font: 600 14px var(--font-body); padding: 6px 12px; border-radius: 999px; border: 1px dashed var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+.in-champs button[aria-pressed="true"] { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--fg); }
+.in-champs button:disabled { cursor: default; }
+.champ-switch + nav.tabs { margin-top: 12px; }
 .empty { background: var(--surface); border: 1px dashed var(--line); border-radius: var(--r); padding: 28px 20px; text-align: center; display: flex; flex-direction: column; gap: 10px; align-items: center; }
 .empty b { font-family: var(--font-display); font-size: 24px; text-transform: uppercase; font-weight: 800; }
 
@@ -225,6 +234,7 @@ input[type="text"], input[type="date"], input[type="number"] { font: 500 16px va
   <div class="game-switch" id="gameSwitch" role="group" aria-label="Gioco">
     <button data-game="heat">Heat</button><button data-game="pitchcar">PitchCar</button>
   </div>
+  <div class="champ-switch" id="champSwitch" role="group" aria-label="Campionato" hidden></div>
   <nav class="tabs" role="tablist" id="tabs">
     <button role="tab" data-tab="classifica" id="tab-classifica">Classifica</button>
     <button role="tab" data-tab="calendario" id="tab-calendario">Calendario</button>
@@ -293,13 +303,29 @@ function makeDb() {
   let GAME = "heat";
   try { const gm = location.hash.match(/g=(heat|pitchcar)/); GAME = gm ? gm[1] : (localStorage.getItem("heat-game") === "pitchcar" ? "pitchcar" : "heat"); } catch (e) {}
   const G = () => GAMES[GAME];
-  const col = (n) => G().pre + n;
-  const OTHER = () => (GAME === "heat" ? "pitchcar" : "heat");
+  // Più campionati per gioco: "" è quello originale (config/main o config/pitchcar, raccolte senza prefisso nuovo);
+  // gli altri sono documenti config/<id> con custom: true e raccolte c_<id>_races, c_<id>_events, c_<id>_rsvp.
+  let CH = "";
+  const goodId = (v) => /^[A-Za-z0-9]{1,40}$/.test(v || "") ? v : "";
+  const savedChamp = (g) => { try { return goodId(localStorage.getItem("heat-champ-" + g)); } catch (e) { return ""; } };
+  { const cm = location.hash.match(/[#&]c=([A-Za-z0-9]+)/); CH = cm ? goodId(cm[1]) : /[#&]g=/.test(location.hash) ? "" : savedChamp(GAME); }
+  const preOf = (g, ch) => ch ? "c_" + ch + "_" : GAMES[g].pre;
+  const cfgIdOf = (g, ch) => ch || GAMES[g].cfg.split("/")[1];
+  const cfgPath = () => "config/" + cfgIdOf(GAME, CH);
+  const col = (n) => preOf(GAME, CH) + n;
+  const champsOf = (g) => [{ g, ch: "" }, ...Object.entries(S.configs).filter(([, c]) => c.custom && c.game === g).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0)).map(([ch]) => ({ g, ch }))]
+    .map((x) => { const c = S.configs[cfgIdOf(x.g, x.ch)]; return { ...x, cfg: c, name: (c && c.name) || GAMES[x.g].defName }; });
+  const allChamps = () => Object.keys(GAMES).flatMap(champsOf);
+  const otherChamps = () => allChamps().filter((x) => !(x.g === GAME && x.ch === CH));
+  const inRace = (list, id) => list.some((r) => (r.order || []).includes(id));
 
   const S = {
-    otherRaces: [],
+    all: [], configs: {}, otherRaces: [], racesBy: {},
+    get config() { return S.configs[cfgIdOf(GAME, CH)] || null; },
+    // Iscritti al campionato aperto. Senza elenco "members" valgono tutti; chi ha già corso qui resta sempre visibile.
+    get players() { const m = S.config && S.config.members; return m ? S.all.filter((p) => m[p.id] || inRace(S.races, p.id)) : S.all; },
     tab: "classifica",
-    players: [], races: [], config: null,
+    races: [],
     events: [], rsvp: [],
     loaded: { p: false, r: false, c: false, e: false, v: false },
     slow: false, noDb: false, canWrite: true, canAdmin: false,
@@ -503,11 +529,19 @@ function makeDb() {
 
   function viewPiloti() {
     const counts = {};
+    const list = champsOf(GAME), multi = list.length > 1;
+    // Un pilota può stare in quanti campionati vuole: un interruttore per ciascuno.
+    const inChamps = (p) => !multi ? "" : `<div class="in-champs" role="group" aria-label="Campionati di ${esc(p.name)}"><span class="note">Partecipa a:</span>${list.map((x) => {
+      const raced = inRace(x.ch === CH ? S.races : S.racesBy[preOf(x.g, x.ch)] || [], p.id);
+      const on = raced || !(x.cfg && x.cfg.members) || !!x.cfg.members[p.id];
+      return `<button data-mch="${esc(x.ch)}" data-pid="${esc(p.id)}" aria-pressed="${on}" ${S.canWrite && !raced ? "" : "disabled"} ${raced ? 'title="Ci ha già corso: per toglierlo elimina prima quelle gare"' : ""}>${on ? "✓ " : "+ "}${esc(x.name)}</button>`;
+    }).join("")}</div>`;
+    const outside = S.all.filter((p) => !S.players.includes(p));
     S.races.forEach((r) => (r.order || []).forEach((id) => { counts[id] = (counts[id] || 0) + 1; }));
     let h = `<div class="section"><h2>Piloti</h2>`;
     if (S.canWrite) h += `<div class="add-row"><input type="text" id="p-new" placeholder="Nome del pilota" maxlength="40"><button class="btn go" id="p-add">Iscrivi</button></div>`;
     if (!S.players.length) h += `<p class="note">Nessun pilota iscritto. ${G().seatsNote}</p>`;
-    else h += `<p class="note" style="margin:0">I piloti sono gli stessi per Heat e PitchCar; gare e statistiche restano separate. Il numero di gare qui sotto è quello di ${G().label}.</p>`;
+    else h += `<p class="note" style="margin:0"><b>${S.players.length}</b> ${S.players.length === 1 ? "iscritto" : "iscritti"} a ${esc(champName())}. Nome e colore valgono in tutti i campionati; gare e statistiche restano separate.${multi ? " Ogni pilota può partecipare a più campionati: tocca i nomi sotto al pilota per iscriverlo o toglierlo." : ""}</p>`;
     h += `<div class="players">`;
     [...S.players].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).forEach((p) => {
       const n = counts[p.id] || 0;
@@ -518,10 +552,20 @@ function makeDb() {
         : driverLink(p)}
         <span class="count">${n} ${n === 1 ? "gara" : "gare"}</span>${S.canWrite ? `<button class="btn sm" data-pilot="${esc(p.id)}">Scheda</button>` : ""}
         ${G().garage ? (() => { const g = splitUpg(lastGarage(p.id)); return g.length ? `<span class="upg" style="flex-basis:100%;margin:0"><span class="note" style="margin-right:4px">Garage:</span>${g.map((u) => `<span class="upg-tag">${esc(u)}</span>`).join("")}</span>` : ""; })() : ""}
-        ${S.canWrite ? (n || S.otherRaces.some((r) => (r.order || []).includes(p.id)) ? `<span class="note" title="Ha gare in Heat o PitchCar: elimina prima quelle">—</span>` : `<button class="btn sm danger ${armed ? "armed" : ""}" data-delplayer="${esc(p.id)}">${armed ? "Conferma" : "Rimuovi"}</button>`) : ""}
+        ${inChamps(p)}${S.canWrite && !multi ? (n ? `<span class="note" title="Ha già corso in questo campionato: elimina prima le sue gare">—</span>` : `<button class="btn sm" data-unenroll="${esc(p.id)}">Togli</button>`) : ""}
       </div>`;
     });
-    return h + `</div></div>`;
+    h += `</div>`;
+    if (outside.length) {
+      h += `<h3>Altri piloti del gruppo</h3><p class="note" style="margin:0">Non sono iscritti a questo campionato.</p><div class="players">`;
+      [...outside].sort((a, b) => (a.name || "").localeCompare(b.name || "", "it")).forEach((p) => {
+        const where = otherChamps().filter((x) => x.cfg && x.cfg.members && x.cfg.members[p.id]).map((x) => x.name);
+        const armed = S.armed === "player:" + p.id;
+        h += `<div class="player"><span style="flex:1 1 160px">${driver(p)}</span>${S.canWrite ? `${multi ? "" : `<button class="btn sm" data-enroll="${esc(p.id)}">Iscrivi qui</button>`}${where.length || inRace(S.otherRaces, p.id) ? "" : `<button class="btn sm danger ${armed ? "armed" : ""}" data-delplayer="${esc(p.id)}">${armed ? "Conferma" : "Elimina"}</button>`}` : ""}${inChamps(p)}</div>`;
+      });
+      h += `</div>`;
+    }
+    return h + `</div>`;
   }
 
   /* ---------- scheda pilota ---------- */
@@ -720,23 +764,26 @@ function makeDb() {
     if (m[t.id]) e[m[t.id]] = t.value;
     if (t.id === "e-date") { const s = $("#ev-save"); if (s) s.disabled = !t.value; }
   }
+  const canDropPlayers = () => !CH && !S.otherRaces.length && !allChamps().some((x) => x.ch);
   async function resetChamp(kind) {
     toast("Azzero il campionato…");
     const jobs = [[col("races"), S.races], [col("rsvp"), S.rsvp], [col("events"), S.events]];
-    // I piloti sono condivisi tra i giochi: si cancellano solo se l'altro campionato non ha gare.
-    const dropPlayers = kind === "tutto" && !S.otherRaces.length;
-    if (dropPlayers) jobs.push(["players", S.players]);
+    // I piloti sono condivisi: si cancellano solo se non ci sono altri campionati in uso.
+    const wasCh = CH, path = cfgPath(), members = S.config && S.config.members;
+    const dropPlayers = kind === "tutto" && canDropPlayers();
+    if (dropPlayers) jobs.push(["players", S.all]);
     const ok = await write(async () => {
       for (const [c, list] of jobs) for (const d of [...list]) await db.doc(c + "/" + d.id).delete();
-      if (kind === "tutto") await db.doc(G().cfg).delete();
-    }, kind === "tutto" ? (dropPlayers ? "Campionato azzerato: si riparte da zero" : "Campionato " + G().label + " azzerato (piloti tenuti per l'altro gioco)") : "Gare e calendario azzerati");
+      if (kind === "tutto") await (!wasCh && !dropPlayers && members ? db.doc(path).set({ members }) : db.doc(path).delete());
+    }, kind === "tutto" ? (wasCh ? "Campionato eliminato" : dropPlayers ? "Campionato azzerato: si riparte da zero" : "Campionato azzerato (piloti tenuti per gli altri campionati)") : "Gare e calendario azzerati");
+    if (ok && kind === "tutto" && wasCh && CH === wasCh) setGame(GAME, "");
     if (ok) { S.draft = null; S.editing = null; S.evDraft = null; S.evEditing = null; render(); }
   }
 
   function viewRegole() {
     const p = points();
     const dc = dropsCfg();
-    let h = `<div class="section"><h2>Impostazioni · ${G().label}</h2><div class="form">
+    let h = `<div class="section"><h2>Impostazioni · ${esc(champName())}</h2><div class="form">
       <label class="f">Nome del campionato<input type="text" id="c-name" value="${esc(champName())}" maxlength="60" ${S.canWrite ? "" : "disabled"}></label>
       <div><h3 style="margin-top:0">Punti per posizione d'arrivo</h3><div class="pts-grid">`;
     for (let i = 0; i < MAXPOS; i++) h += `<label class="f">${i + 1}° posto<input type="number" min="0" max="99" id="c-p${i}" value="${p[i] ?? 0}" ${S.canWrite ? "" : "disabled"}></label>`;
@@ -755,13 +802,16 @@ function makeDb() {
       </div>
       ${S.canWrite ? `<div class="row-actions"><button class="btn go" id="c-save">Salva</button><button class="btn" id="c-reset">Ripristina 9-6-4-3-2-1</button></div>` : ""}
     </div>`;
+    if (S.canWrite) h += `<h3>Un altro campionato di ${G().label}</h3><div class="form">
+      <p class="note" style="margin:0">Per giocare più campionati di ${G().label} in contemporanea: ognuno ha iscritti, gare, calendario e punteggi suoi. Si passa dall'uno all'altro con i pulsanti in alto.</p>
+      <div class="add-row"><input type="text" id="n-name" placeholder="Nome del nuovo campionato" maxlength="60"><button class="btn go" id="n-add">Crea</button></div></div>`;
     if (S.canWrite && S.canAdmin) {
       const a1 = S.armed === "reset:gare", a2 = S.armed === "reset:tutto";
-      h += `<h3>Zona test · ${G().label}</h3><div class="form danger-zone">
+      h += `<h3>Zona test · ${esc(champName())}</h3><div class="form danger-zone">
         <p class="note" style="margin:0">Per ripartire da zero dopo le prove. Non si può annullare: ogni pulsante chiede una conferma.</p>
         <div class="row-actions"><button class="btn danger ${a1 ? "armed" : ""}" data-reset="gare">${a1 ? "Conferma: cancella gare e calendario" : "Azzera gare e calendario"}</button>
-        <button class="btn danger ${a2 ? "armed" : ""}" data-reset="tutto">${a2 ? "Conferma: cancella tutto" : "Azzera tutto"}</button></div>
-        <p class="note" style="margin:0"><b>Azzera gare e calendario</b> cancella risultati, serate e presenze, ma tiene piloti, colori e punteggi. <b>Azzera tutto</b> cancella anche le impostazioni di ${G().label}${S.otherRaces.length ? `; i piloti restano, perché servono anche al campionato di ${GAMES[OTHER()].label}` : ` e i piloti (condivisi con ${GAMES[OTHER()].label}, che però non ha ancora gare)`}. Gare e calendario dell'altro gioco non vengono toccati.</p>
+        <button class="btn danger ${a2 ? "armed" : ""}" data-reset="tutto">${a2 ? "Conferma: cancella tutto" : CH ? "Elimina campionato" : "Azzera tutto"}</button></div>
+        <p class="note" style="margin:0"><b>Azzera gare e calendario</b> cancella risultati, serate e presenze, ma tiene piloti, colori e punteggi. ${CH ? "<b>Elimina campionato</b> cancella anche il campionato e le sue impostazioni; i piloti restano nel gruppo." : `<b>Azzera tutto</b> cancella anche le impostazioni${canDropPlayers() ? " e tutti i piloti" : "; i piloti restano, perché servono anche agli altri campionati"}.`} Gare e calendario degli altri campionati non vengono toccati.</p>
       </div>`;
     }
     return h + `</div>`;
@@ -773,6 +823,9 @@ function makeDb() {
     $("#eyebrow").textContent = G().eyebrow;
     document.documentElement.dataset.game = GAME;
     document.querySelectorAll("#gameSwitch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.game === GAME)));
+    const cs = $("#champSwitch"), list = champsOf(GAME);
+    cs.hidden = list.length < 2;
+    cs.innerHTML = list.length < 2 ? "" : list.map((x) => `<button data-champ="${esc(x.ch)}" aria-pressed="${x.ch === CH}">${esc(x.name)}</button>`).join("");
     document.title = champName();
     const st = standings();
     const lead = S.races.length && st[0] ? st[0].p.name : "—";
@@ -886,16 +939,45 @@ function makeDb() {
       if (p && name !== p.name) await write(() => db.doc("players/" + p.id).update({ name }), "Nome aggiornato");
     }
   });
-  $("#view").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "p-new") { e.preventDefault(); addPlayer(); } });
+  $("#view").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "p-new") { e.preventDefault(); addPlayer(); } if (e.key === "Enter" && e.target.id === "n-name") { e.preventDefault(); createChamp(); } });
+
+  // Iscrive o toglie un pilota da un campionato (di norma quello aperto); la prima volta scrive l'elenco completo.
+  function setMember(pid, on, ch = CH) {
+    const id = cfgIdOf(GAME, ch), c = S.configs[id], ref = db.doc("config/" + id);
+    if (c && c.members) return ref.update({ ["members." + pid]: on });
+    const members = Object.fromEntries(S.all.map((p) => [p.id, true])); members[pid] = on;
+    return c ? ref.update({ members }) : ref.set({ members });
+  }
+  async function createChamp() {
+    const inp = $("#n-name"); const name = (inp.value || "").trim(); if (!name) { inp.focus(); return; }
+    if (champsOf(GAME).some((x) => x.name.toLowerCase() === name.toLowerCase())) { toast("C'è già un campionato con questo nome"); return; }
+    const g = GAME; let id = "";
+    const ok = await write(async () => {
+      // Il campionato originale fissa i suoi iscritti, così i piloti nuovi degli altri non ci finiscono dentro.
+      const c0 = S.configs[cfgIdOf(g, "")], ref0 = db.doc(GAMES[g].cfg);
+      if (!c0 || !c0.members) { const members = Object.fromEntries(S.all.map((p) => [p.id, true])); await (c0 ? ref0.update({ members }) : ref0.set({ members })); }
+      const ref = db.collection("config").doc(); id = ref.id;
+      await ref.set({ custom: true, game: g, name, members: {}, createdAt: Date.now() });
+    }, name + " creato: ora iscrivi i piloti");
+    if (ok) { S.tab = "piloti"; setGame(g, id); }
+  }
 
   async function addPlayer() {
     const inp = $("#p-new"); const name = (inp.value || "").trim(); if (!name) { inp.focus(); return; }
-    if (S.players.some((p) => (p.name || "").toLowerCase() === name.toLowerCase())) { toast("C'è già un pilota con questo nome"); return; }
+    const same = S.all.find((p) => (p.name || "").toLowerCase() === name.toLowerCase());
+    if (same) {
+      if (S.players.includes(same)) { toast("C'è già un pilota con questo nome"); return; }
+      inp.value = ""; await write(() => setMember(same.id, true), same.name + " iscritto"); S.pending = false; render(); return;
+    }
     const usedC = S.players.map((p) => p.color);
     const color = (CARS.find((c) => !usedC.includes(c.c)) || CARS[S.players.length % CARS.length]).c;
     inp.value = "";
-    const ok = await write(() => db.collection("players").doc().set({ name, color, createdAt: Date.now() }), name + " iscritto");
-    if (ok) { const n = $("#p-new"); if (n) n.focus(); }
+    const ok = await write(async () => {
+      const ref = db.collection("players").doc();
+      await ref.set({ name, color, createdAt: Date.now() });
+      if (S.config && S.config.members) await setMember(ref.id, true);
+    }, name + " iscritto");
+    if (ok) { S.pending = false; render(); const n = $("#p-new"); if (n) n.focus(); }
   }
 
   $("#view").addEventListener("click", async (e) => {
@@ -906,10 +988,22 @@ function makeDb() {
     if (b.id === "p-back") { S.pilot = null; render(); return; }
     if (b.id === "p-add") return addPlayer();
     if (b.dataset.color) return write(() => db.doc("players/" + b.dataset.pid).update({ color: b.dataset.color }));
+    if (b.dataset.enroll || b.dataset.unenroll || b.dataset.mch != null) {
+      const pid = b.dataset.enroll || b.dataset.unenroll || b.dataset.pid, p = S.all.find((x) => x.id === pid);
+      const on = b.dataset.mch != null ? b.getAttribute("aria-pressed") !== "true" : !!b.dataset.enroll;
+      const x = champsOf(GAME).find((c) => c.ch === (b.dataset.mch ?? CH)); if (!x) return;
+      const mem = x.cfg && x.cfg.members;
+      const clash = on && p && S.all.find((o) => o.id !== pid && o.color === p.color && (!mem || mem[o.id]));
+      b.disabled = true;
+      const ok = await write(() => setMember(pid, on, x.ch), (p ? p.name : "Pilota") + (on ? " iscritto a " + x.name + (clash ? ": ha lo stesso colore di " + clash.name : "") : " tolto da " + x.name));
+      if (!ok) b.disabled = false; else { S.pending = false; render(); }
+      return;
+    }
+    if (b.id === "n-add") return createChamp();
     if (b.dataset.delplayer) {
       const key = "player:" + b.dataset.delplayer;
       if (S.armed !== key) { S.armed = key; return render(); }
-      S.armed = null; return write(() => db.doc("players/" + b.dataset.delplayer).delete(), "Pilota rimosso");
+      S.armed = null; return write(() => db.doc("players/" + b.dataset.delplayer).delete(), "Pilota eliminato");
     }
     if (b.dataset.pick && d) {
       const id = b.dataset.pick; d.order.push(id);
@@ -1003,23 +1097,24 @@ function makeDb() {
       const on = $("#c-drop-on").checked;
       const drops = on ? Math.max(1, Math.min(10, parseInt($("#c-drop-n").value, 10) || 1)) : 0;
       const dropUnit = $("#c-drop-unit").value === "serata" ? "serata" : "gara";
-      return write(() => db.doc(G().cfg).set({ name, points: pts, drops, dropUnit }), "Impostazioni salvate");
+      return write(() => db.doc(cfgPath()).set({ ...(S.config || {}), name, points: pts, drops, dropUnit }), "Impostazioni salvate");
     }
   });
 
   /* ---------- cambio gioco ---------- */
   let subscribeGame = null;
-  function setGame(g) {
-    if (g === GAME || !GAMES[g]) return;
-    GAME = g;
-    try { localStorage.setItem("heat-game", g); } catch (e) {}
-    S.races = []; S.events = []; S.rsvp = []; S.config = null; S.otherRaces = [];
-    Object.assign(S.loaded, { r: false, c: false, e: false, v: false });
+  function setGame(g, ch) {
+    if (!GAMES[g] || (g === GAME && ch === CH)) return;
+    GAME = g; CH = ch;
+    try { localStorage.setItem("heat-game", g); localStorage.setItem("heat-champ-" + g, ch); } catch (e) {}
+    S.races = []; S.events = []; S.rsvp = []; S.otherRaces = [];
+    Object.assign(S.loaded, { r: false, e: false, v: false });
     S.draft = null; S.editing = null; S.evDraft = null; S.evEditing = null; S.pilot = null; S.armed = null;
-    if (subscribeGame) subscribeGame(g);
+    if (subscribeGame) subscribeGame();
     render();
   }
-  $("#gameSwitch").addEventListener("click", (e) => { const b = e.target.closest("button[data-game]"); if (b) setGame(b.dataset.game); });
+  $("#gameSwitch").addEventListener("click", (e) => { const b = e.target.closest("button[data-game]"); if (b && b.dataset.game !== GAME) { const g = b.dataset.game, ch = savedChamp(g); setGame(g, champsOf(g).some((x) => x.ch === ch) ? ch : ""); } });
+  $("#champSwitch").addEventListener("click", (e) => { const b = e.target.closest("button[data-champ]"); if (b) setGame(GAME, b.dataset.champ); });
 
   /* ---------- data ---------- */
   render();
@@ -1031,37 +1126,40 @@ function makeDb() {
     const settle = () => { if (S.loaded.p && S.loaded.r && S.loaded.c && S.loaded.e && S.loaded.v) { clearTimeout(timer); if (S.slow) { S.slow = false; } } };
     const onErr = (k) => () => { S.loaded[k] = true; settle(); renderFromData(); };
     db.collection("players").onSnapshot((s) => {
-      S.players = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+      S.all = s.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (!s.metadata.fromCache) S.loaded.p = true; settle(); renderFromData();
     }, onErr("p"));
-    // Dati del gioco scelto (gare, calendario, presenze, impostazioni) + gare dell'altro gioco (solo per i controlli sui piloti).
-    let subs = [];
-    const isCur = (g) => g === GAME;
-    subscribeGame = (g) => {
-      subs.forEach((u) => { try { if (typeof u === "function") u(); } catch (e) {} }); subs = [];
-      const pre = GAMES[g].pre, oth = GAMES[g === "heat" ? "pitchcar" : "heat"].pre;
-      const list = (s) => s.docs.map((d) => ({ id: d.id, ...d.data() }));
-      subs.push(db.collection(pre + "races").onSnapshot((s) => {
-        if (!isCur(g)) return; S.races = list(s);
-        if (!s.metadata.fromCache) S.loaded.r = true; settle(); renderFromData();
-      }, onErr("r")));
-      subs.push(db.collection(pre + "events").onSnapshot((s) => {
-        if (!isCur(g)) return; S.events = list(s);
-        if (!s.metadata.fromCache) S.loaded.e = true; settle(); renderFromData();
-      }, onErr("e")));
-      subs.push(db.collection(pre + "rsvp").onSnapshot((s) => {
-        if (!isCur(g)) return; S.rsvp = list(s);
-        if (!s.metadata.fromCache) S.loaded.v = true; settle(); renderFromData();
-      }, onErr("v")));
-      subs.push(db.doc(GAMES[g].cfg).onSnapshot((s) => {
-        if (!isCur(g)) return; S.config = s.exists ? s.data() : null;
-        if (!s.metadata.fromCache) S.loaded.c = true; settle(); renderFromData();
-      }, onErr("c")));
-      subs.push(db.collection(oth + "races").onSnapshot((s) => {
-        if (!isCur(g)) return; S.otherRaces = list(s); renderFromData();
+    // Dati del campionato aperto (gare, calendario, presenze) + gare degli altri (solo per i controlli sui piloti).
+    let subs = [], otherSubs = [], otherKey = null;
+    const stop = (l) => l.forEach((u) => { try { if (typeof u === "function") u(); } catch (e) {} });
+    const list = (s) => s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const keyOf = (x) => preOf(x.g, x.ch);
+    function subscribeOthers() {
+      const pres = otherChamps().map(keyOf), key = keyOf({ g: GAME, ch: CH }) + "|" + pres.join();
+      if (key === otherKey) return;
+      otherKey = key; stop(otherSubs);
+      const by = {}; S.otherRaces = []; S.racesBy = {};
+      otherSubs = pres.map((pre) => db.collection(pre + "races").onSnapshot((s) => {
+        if (key !== otherKey) return; by[pre] = list(s); S.racesBy = by; S.otherRaces = Object.values(by).flat(); renderFromData();
       }, () => {}));
+    }
+    subscribeGame = () => {
+      stop(subs); subs = [];
+      const pre = preOf(GAME, CH), isCur = () => pre === preOf(GAME, CH);
+      [["races", "r"], ["events", "e"], ["rsvp", "v"]].forEach(([n, k]) => subs.push(db.collection(pre + n).onSnapshot((s) => {
+        if (!isCur()) return; S[n] = list(s);
+        if (!s.metadata.fromCache) S.loaded[k] = true; settle(); renderFromData();
+      }, onErr(k))));
+      subscribeOthers();
     };
-    subscribeGame(GAME);
+    db.collection("config").onSnapshot((s) => {
+      S.configs = Object.fromEntries(s.docs.map((d) => [d.id, d.data()]));
+      if (!s.metadata.fromCache) S.loaded.c = true;
+      // Campionato eliminato (o link vecchio): si torna a quello originale.
+      if (S.loaded.c && CH && !champsOf(GAME).some((x) => x.ch === CH)) setGame(GAME, "");
+      subscribeOthers(); settle(); renderFromData();
+    }, onErr("c"));
+    subscribeGame();
   })();
 })();
 </script>
